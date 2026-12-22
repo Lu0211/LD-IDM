@@ -4,37 +4,37 @@ import math
 import os
 import sys
 
-# ===================== 【Configuration】 =====================
+# ===================== [Configuration] =====================
 # data13
 INPUT_PATH = "data/sensitivity_analysis_data13.xlsx"
-OUTPUT_PATH = "ablation_study_data13/LD-IDM_lateral_deviation.xlsx"
+# OUTPUT_PATH = "ablation_study_data13/LD-IDM_lateral_deviation.xlsx"
 # OUTPUT_PATH = "ablation_study_data13/LD-IDM_psychology.xlsx"
 # OUTPUT_PATH = "ablation_study_data13/LD-IDM_occlusion.xlsx"
 # OUTPUT_PATH = "ablation_study_data13/LD-IDM_lane_position.xlsx"
 # OUTPUT_PATH = "ablation_study_data13/LD-IDM_no_psychology.xlsx"
 # OUTPUT_PATH = "ablation_study_data13/LD-IDM_no_occlusion.xlsx"
 # OUTPUT_PATH = "ablation_study_data13/LD-IDM_no_lane_position.xlsx"
-
-# Basic IDM parameters
-s0 = 2.641  # Minimum safe distance
-T = 1.265   # Safe time headway
-a_max = 0.776  # Maximum acceleration
-b = 4.452    # Comfortable deceleration
-v0 = 29.675  # Desired speed
-delta = 4.0  # Acceleration exponent
+OUTPUT_PATH = "ablation_study_data13/LD-IDM.xlsx"
+# Base IDM parameters
+s0 = 2.641  # minimum safe distance
+T = 1.265  # safe time headway
+a_max = 0.776  # maximum acceleration
+b = 4.452  # comfortable deceleration
+v0 = 29.675  # desired speed
+delta = 4.0  # acceleration exponent
 
 alpha = 0.6675
 beta = 0.5847
 gamma = 1.1630
 delta_offset = 0.2774
-k1 = 1.2886
-k2 = 0.3561
+k1=1.2886
+k2=0.3561
 psi = 1.2587
 
 width = 1.8
-dt = 0.04  # Simulation time step (predefined for global reuse)
+dt = 0.04  # simulation time step (defined globally for reuse)
 
-# ===================== 1. Load real-world data =====================
+# ===================== 1. Load real data =====================
 print("Loading real car-following pair data...")
 df = pd.read_excel(INPUT_PATH)
 df = df.sort_values(by=["leader_id", "follower_id", "frame"]).reset_index(drop=True)
@@ -45,45 +45,45 @@ print(f"Loaded {len(pairs)} car-following pairs, starting IDM simulation...")
 
 simulation_results = []
 
-# ===================== 2. Run IDM simulation for each car-following pair =====================
+# ===================== 2. Run IDM simulation for each pair =====================
 for idx, (leader_id, follower_id) in enumerate(pairs.values, 1):
     pair_data = df[(df["leader_id"] == leader_id) & (df["follower_id"] == follower_id)].copy()
     leader = pair_data[pair_data["role"] == "LV"].sort_values("frame").reset_index(drop=True)
     follower = pair_data[pair_data["role"] == "FV"].sort_values("frame").reset_index(drop=True)
 
     if len(leader) != len(follower):
-        print(f"⏭️ Skip {leader_id} ← {follower_id} | Data missing / length mismatch")
+        print(f"Skip {leader_id} <- {follower_id} | data missing/length mismatch")
         continue
 
     n_frames = len(leader)
     if n_frames < 2:
-        print(f"⏭️ Skip {leader_id} ← {follower_id} | Insufficient frames")
+        print(f"Skip {leader_id} <- {follower_id} | insufficient frames")
         continue
 
-    # Extract leader vehicle arrays (preload to avoid repeated indexing inside loop)
+    # Extract leader core data arrays (pre-processed to avoid repeated access in loop)
     leader_x_arr = leader["x"].values
     leader_v_arr = leader["xVelocity"].values
-    leader_accel_arr = leader["xAcceleration"].values  # Leader acceleration sequence for trend analysis
+    leader_accel_arr = leader["xAcceleration"].values  # leader acceleration sequence for trend detection
     leader_width_arr = leader["width"].values
     leader_height_arr = leader["height"].values
     leader_y_arr = leader["y"].values
 
-    # Extract fixed follower parameters
+    # Extract follower fixed parameters
     length_follower = follower["width"].iloc[0]
     width_follower = follower["height"].iloc[0]
     wf = width_follower / 2
     lane_id = follower["laneId"].iloc[0]
-    y_real = follower["y"].values  # Keep y coordinate as ground truth throughout
+    y_real = follower["y"].values  # y remains real throughout
 
-    # Initialize simulation states (only first frame uses real data; subsequent states are recursively predicted)
+    # Initialize simulation state (only initial frame uses real data, subsequent frames rely on model recursion)
     x_sim = [follower["x"].iloc[0]]
     v_sim = [follower["xVelocity"].iloc[0]]
     a_sim = [follower["xAcceleration"].iloc[0]]
-    s_sim = [follower["dhw"].iloc[0]]  # Initial gap uses real dhw
+    s_sim = [follower["dhw"].iloc[0]]  # initial gap uses real dhw
 
-    # ===================== Core: IDM iterative calculation (with leader acceleration trend adjustment) =====================
+    # ===================== Core: IDM model iterative calculation (with leader trend acceleration fine-tuning) =====================
     for i in range(0, n_frames - 1):
-        # ---------------------- 1. Fetch current ground-truth leader data ----------------------
+        # ---------------------- 1. Get current frame leader real data ----------------------
         x_lead = leader_x_arr[i]
         v_lead = leader_v_arr[i]
         length_lead = leader_width_arr[i]
@@ -110,24 +110,24 @@ for idx, (leader_id, follower_id) in enumerate(pairs.values, 1):
             y = follower_y + wf
             leader_y = leader_y + wl
 
-        # ---------------------- 2. Fetch current simulated follower state ----------------------
+        # ---------------------- 2. Get current follower simulation state ----------------------
         v_curr = v_sim[-1]
         x_curr = x_sim[-1]
-        s_curr = s_sim[-1]  # Current simulated gap from previous iteration
-        last_accel = a_sim[-1]  # Previous acceleration for adjustment
+        s_curr = s_sim[-1]  # current simulated gap (result from previous iteration)
+        last_accel = a_sim[-1]  # previous frame follower acceleration, used for fine-tuning
 
-        # ---------------------- 3. Compute core model parameters (preserve original custom logic) ----------------------
-        # dv = v_lead - v_curr  # Speed difference (leader - follower)
+        # ---------------------- 3. Calculate base model parameters (preserving original custom logic) ----------------------
+        # dv = v_lead - v_curr  # speed difference (leader - follower)
         dv = v_curr - v_lead
-        delta_y = abs(leader_y - y)  # Lateral deviation
+        delta_y = abs(leader_y - y)  # lateral deviation
 
-        # Deviation angle calculation (division-by-zero protection)
+        # Deviation angle calculation (with division-by-zero protection)
         if s_curr <= 1e-3:
             deviation_angle = math.pi / 2
         else:
             deviation_angle = math.atan2(delta_y, s_curr)
 
-        # Lateral influence coefficient w2 (original logic retained)
+        # w2 lateral influence coefficient (preserving original logic)
         if s_curr < 150 and s_curr > 1e-3:
             w2 = (math.atan2(delta_y + wl, s_curr) - math.atan2(delta_y - wl, s_curr)) / (
                 2 * math.atan2(wl, s_curr)
@@ -135,7 +135,7 @@ for idx, (leader_id, follower_id) in enumerate(pairs.values, 1):
         else:
             w2 = 0
 
-        # Lane-offset coefficient w3 (original activation logic retained)
+        # w3 lane offset influence coefficient (preserving original activation logic)
         if delta_y <= 0.1 or (y - y0 <= 0.1 and y - y0 >= 0) or (y - y0 >= -0.1 and y - y0 <= 0):
             w3 = 0
         elif lane_id == 8 and y - y0 > 0.1:
@@ -145,12 +145,12 @@ for idx, (leader_id, follower_id) in enumerate(pairs.values, 1):
         else:
             w3 = 1
 
-        # Lateral deviation coefficient w1 (division-by-zero protection)
+        # w1 lateral deviation coefficient (with division-by-zero protection)
         denominator_w1 = max(1e-3, lane_width - width_lead)
         w1 = math.pow(delta_y / denominator_w1, psi)
 
         # Total offset factor
-        # OffsetFactor = beta * w1 + gamma * w2 + w3 * delta_offset
+        OffsetFactor = beta * w1 + gamma * w2 + w3 * delta_offset
         # lateral_deviation
         # OffsetFactor = 0
         # psychology
@@ -164,89 +164,89 @@ for idx, (leader_id, follower_id) in enumerate(pairs.values, 1):
         # no visual occlusion
         # OffsetFactor = beta * w1 + w3 * delta_offset
         # no lane position
-        OffsetFactor = beta * w1 + gamma * w2
+        # OffsetFactor = beta * w1 + gamma * w2
 
-        # Desired gap s_star (original formula fully preserved)
+        # Desired gap s_star (exactly preserving original写法)
         s_star = s0 + max(0, v_curr * T + (v_curr * dv) / (2 * np.sqrt(a_max * b))) * (1 + alpha * OffsetFactor)
 
-        # Perceived gap and resistance coefficient (original logic retained)
+        # Perceived gap&resistance coefficient (preserving original logic)
         Vp = 1 / (1 + k2 * math.tan(deviation_angle))
         s_perceived = (s_curr / math.cos(deviation_angle)) * Vp
         R_thea = 1 + k1 * (math.sin(deviation_angle) ** 2)
 
-        # Base IDM acceleration (before trend adjustment)
+        # Base IDM model acceleration (unadjusted)
         base_acc = (a_max * (1 - (v_curr / v0) ** delta - (s_star / s_perceived) ** 2)) / R_thea
 
-        # ---------------------- 4. Core: adjust acceleration based on leader motion trend ----------------------
-        # Judge leader motion trend: use base acceleration directly for i=0 with no previous frame
+        # ---------------------- 4. Core: Fine-tune acceleration based on leader motion trend (core logic) ----------------------
+        # Leader motion trend detection: i=0 has no previous frame data, use base acceleration directly
         if i == 0:
             final_acc = last_accel
         else:
             current_leader_accel = leader_accel_arr[i]
             prev_leader_accel = leader_accel_arr[i - 1]
 
-            # Trend classification (strictly follows reference logic)
+            # Trend detection (strictly following reference logic)
             if current_leader_accel > 0 and current_leader_accel > prev_leader_accel:
-                trend = "increasing acceleration"
+                trend = "acceleration increasing"
             elif current_leader_accel > 0 and current_leader_accel < prev_leader_accel:
-                trend = "decreasing acceleration"
+                trend = "acceleration decreasing"
             elif current_leader_accel < 0 and current_leader_accel < prev_leader_accel:
-                trend = "increasing deceleration"
+                trend = "deceleration increasing"
             elif current_leader_accel < 0 and current_leader_accel > prev_leader_accel:
-                trend = "decreasing deceleration"
+                trend = "deceleration decreasing"
             elif current_leader_accel == prev_leader_accel:
-                trend = "constant acceleration"
+                trend = "uniform acceleration"
             else:
                 trend = "no change"
 
-            # Adjust acceleration according to trend
-            if trend == "constant acceleration":
-                # Leader constant acceleration: follower acceleration is at least 0.06 and cannot exceed previous acceleration
+            # Fine-tune acceleration based on trend
+            if trend == "uniform acceleration":
+                # Leader uniformly accelerating: follower acceleration capped at 0.06, not exceeding previous frame
                 final_acc = max(0.06, last_accel)
-            elif trend in ["increasing acceleration", "decreasing deceleration", "decreasing acceleration", "increasing deceleration"]:
-                # Non-constant leader acceleration: use base acceleration, then clamp based on leader acceleration sign
+            elif trend in ["acceleration increasing", "deceleration decreasing", "acceleration decreasing", "deceleration increasing"]:
+                # Leader non-uniform: first use base model acceleration, then clamp based on leader accel direction
                 leader_accel = current_leader_accel
                 if leader_accel >= 0:
-                    # Leader accelerating: lower bound 0.3, upper bound limited by previous acceleration
+                    # Leader accelerating/uniform: follower accel lower bound 0.3, upper bound not exceeding previous frame
                     final_acc = max(0.3, min(last_accel, base_acc))
                 else:
-                    # Leader decelerating: upper bound 0.1 and limited by previous acceleration
+                    # Leader decelerating: follower accel upper bound 0.1, not exceeding previous frame
                     final_acc = min(0.1, min(last_accel, base_acc))
             else:
-                # No clear trend, directly use base acceleration
+                # No clear trend, use base acceleration directly
                 final_acc = base_acc
 
-        # ---------------------- 5. Numerical integration for state update (fixed integration bug) ----------------------
-        # Velocity update with boundary protection: no reverse movement, capped by desired speed
+        # ---------------------- 5. Numerical integration to update state (fixing original integration error) ----------------------
+        # Velocity update: with boundary protection, prevent reversing, cap at desired speed
         v_new = v_curr + final_acc * dt
         v_new = max(0.0, v_new)
         v_new = min(v_new, v0)
 
-        # Position update: fixed error of max(s0,...), second-order Euler integration
+        # Position update: fix original max(s0,...) error, correct second-order Euler integration
         x_new = x_curr + v_curr * dt + 0.5 * final_acc * dt ** 2
 
-        # Gap update: keep lower bound clamp of s0 (can be removed as needed)
+        # Gap update: preserve original s0 lower bound clamping (can be removed if needed)
         s_new = max(s0, leader_x_arr[i + 1] - x_new - length_follower)
 
-        # ---------------------- 6. Store frame results ----------------------
+        # ---------------------- 6. Save current frame results ----------------------
         a_sim.append(final_acc)
         v_sim.append(v_new)
         x_sim.append(x_new)
         s_sim.append(s_new)
 
-    # Replace follower ground-truth data with simulated values
+    # Replace follower real data with simulated data
     follower_sim = follower.copy()
     follower_sim["x"] = x_sim
     follower_sim["xVelocity"] = v_sim
     follower_sim["xAcceleration"] = a_sim
     follower_sim["dhw"] = s_sim
-    follower_sim["y"] = y_real  # Retain ground-truth y coordinate
+    follower_sim["y"] = y_real  # keep y coordinate real
 
-    # Merge leader and simulated follower data
+    # Merge leader + simulated follower data
     result_pair = pd.concat([leader, follower_sim], ignore_index=True)
     simulation_results.append(result_pair)
 
-    print(f"✅ Completed pair {idx}/{len(pairs)}: {leader_id} ← {follower_id} | Total {n_frames} frames")
+    print(f"Completed pair {idx}/{len(pairs)}: {leader_id} <- {follower_id} | {n_frames} frames")
 
 # ===================== 3. Save final simulation dataset =====================
 if simulation_results:
@@ -255,10 +255,10 @@ if simulation_results:
     final_df.to_excel(OUTPUT_PATH, index=False)
 
     print("\n" + "=" * 60)
-    print("🎉 IDM simulation dataset generation finished!")
-    print(f"📊 Total car-following pairs: {len(pairs)}")
-    print(f"📊 Total data rows: {len(final_df)}")
-    print(f"📁 Simulation file saved to: {OUTPUT_PATH}")
+    print("IDM simulation dataset generated successfully!")
+    print(f"Total car-following pairs: {len(pairs)}")
+    print(f"Total data rows: {len(final_df)}")
+    print(f"Simulation file saved to: {OUTPUT_PATH}")
     print("=" * 60)
 else:
-    print("\n❌ No simulation data generated")
+    print("\nNo simulation data generated")
